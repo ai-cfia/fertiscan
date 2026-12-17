@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
+
 @dataclass(frozen=True)
 class MiniCpmSettings:
     mode: Literal["mock", "live"] = "mock"

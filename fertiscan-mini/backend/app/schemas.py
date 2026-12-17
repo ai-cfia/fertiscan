@@ -1,11 +1,10 @@
-"""Pydantic response models and validation for engines, OCR results, and bounding boxes."""
+"""Pydantic response models and validation for engines, OCR results,
+and bounding boxes."""
 
 from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
-
-
 
 
 class EngineId(StrEnum):
