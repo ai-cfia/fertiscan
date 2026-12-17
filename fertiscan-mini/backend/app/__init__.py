@@ -1,0 +1,1 @@
+"""FertiScan Mini backend application."""
