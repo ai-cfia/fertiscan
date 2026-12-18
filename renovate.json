@@ -7,7 +7,9 @@
 	],
 	"prCreation": "immediate",
 	"rebaseWhen": "behind-base-branch",
-	"dependencyDashboard": true,
+	"dependencyDashboard": {
+		"enabled": true
+	},
 	"labels": [
 		"dependencies"
 	],
