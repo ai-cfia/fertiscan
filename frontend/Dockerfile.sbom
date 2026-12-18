@@ -1,7 +1,7 @@
 # Dockerfile for generating Node.js/npm SBOM in CycloneDX format.
 # Used by scripts/generate-sbom.sh
 
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+FROM node:26-slim@sha256:733cc443cf6497f7bbaa3e522c0367f36a806b53713eae68cbc28bfbc5e8849b
 
 # Install SBOM generator globally
 RUN npm install -g @cyclonedx/cyclonedx-npm
