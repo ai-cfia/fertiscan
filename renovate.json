@@ -6,6 +6,7 @@
 		"mergeConfidence:all-badges"
 	],
 	"prCreation": "immediate",
+	"minimumReleaseAge": "7 days",
 	"rebaseWhen": "behind-base-branch",
 	"dependencyDashboard": {
 		"enabled": true
