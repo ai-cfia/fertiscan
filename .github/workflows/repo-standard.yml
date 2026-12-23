@@ -8,7 +8,7 @@ on:
 jobs:
   validate:
     name: Validate
-    uses: ai-cfia/github-workflows/.github/workflows/workflow-repo-standards-validation.yml@875e62298ab098463bc7c6d79c27e0fff32a51a5 # main
+    uses: ai-cfia/github-workflows/.github/workflows/workflow-repo-standards-validation.yml@f720ad1b945b40a26bd6256c397f79ebff82fdfc # main
     secrets: inherit
 
   markdown-check:
