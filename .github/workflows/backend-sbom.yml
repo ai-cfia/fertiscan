@@ -8,7 +8,7 @@ on:
 jobs:
   sbom-check:
     name: SBOM Check
-    uses: ai-cfia/github-workflows/.github/workflows/workflow-generate-backend-sbom.yml@main
+    uses: ai-cfia/github-workflows/.github/workflows/workflow-generate-backend-sbom.yml@875e62298ab098463bc7c6d79c27e0fff32a51a5 # main
     with:
       working-directory: ./backend
       runs-on: ubuntu-24.04

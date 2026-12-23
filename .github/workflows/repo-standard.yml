@@ -8,7 +8,7 @@ on:
 jobs:
   validate:
     name: Validate
-    uses: ai-cfia/github-workflows/.github/workflows/workflow-repo-standards-validation.yml@main
+    uses: ai-cfia/github-workflows/.github/workflows/workflow-repo-standards-validation.yml@875e62298ab098463bc7c6d79c27e0fff32a51a5 # main
     secrets: inherit
 
   markdown-check:
@@ -16,11 +16,11 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25
         with:
           globs: "**/*.md"
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "26"
       - name: Check Markdown links

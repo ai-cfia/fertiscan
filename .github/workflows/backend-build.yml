@@ -9,7 +9,7 @@ on:
 jobs:
   version-bump:
     name: Version Bump
-    uses: ai-cfia/github-workflows/.github/workflows/workflow-version-bump-python-mono.yml@main
+    uses: ai-cfia/github-workflows/.github/workflows/workflow-version-bump-python-mono.yml@875e62298ab098463bc7c6d79c27e0fff32a51a5 # main
     secrets: inherit
     with:
       pyproject-path: "pyproject.toml"
@@ -23,7 +23,7 @@ jobs:
     outputs:
       app-version: ${{ steps.version.outputs.app-version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Parse version from pyproject.toml
