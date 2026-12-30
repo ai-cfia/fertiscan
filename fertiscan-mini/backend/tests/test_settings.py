@@ -1,6 +1,30 @@
 import pytest
 
-from app.settings import MiniCpmSettings
+from app.settings import MiniCpmSettings, PaddleOcrSettings
+
+
+def test_paddleocr_settings_default_to_mock_cpu() -> None:
+    settings = PaddleOcrSettings.from_environment({})
+
+    assert settings.mode == "mock"
+    assert settings.device == "cpu"
+
+
+def test_paddleocr_settings_accept_live_gpu() -> None:
+    settings = PaddleOcrSettings.from_environment(
+        {"PADDLE_OCR_MODE": "live", "PADDLE_OCR_DEVICE": "GPU:0"}
+    )
+
+    assert settings.mode == "live"
+    assert settings.device == "gpu:0"
+
+
+def test_paddleocr_settings_reject_invalid_mode_and_device() -> None:
+    with pytest.raises(ValueError, match="PADDLE_OCR_MODE"):
+        PaddleOcrSettings.from_environment({"PADDLE_OCR_MODE": "invalid"})
+
+    with pytest.raises(ValueError, match="PADDLE_OCR_DEVICE"):
+        PaddleOcrSettings.from_environment({"PADDLE_OCR_DEVICE": "cuda:0"})
 
 
 def test_minicpm_settings_are_unconfigured_without_server_url() -> None:

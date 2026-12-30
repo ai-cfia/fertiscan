@@ -1,9 +1,33 @@
-"""Loads and validates MiniCPM settings from environment variables."""
+"""Loads and validates OCR engine settings from environment variables."""
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
+
+
+@dataclass(frozen=True)
+class PaddleOcrSettings:
+    mode: Literal["mock", "live"] = "mock"
+    device: str = "cpu"
+
+    @classmethod
+    def from_environment(
+        cls,
+        environment: Mapping[str, str] | None = None,
+    ) -> "PaddleOcrSettings":
+        """Create validated PaddleOCR settings from the process environment."""
+        values = os.environ if environment is None else environment
+        mode = values.get("PADDLE_OCR_MODE", "mock").strip().lower()
+        if mode not in {"mock", "live"}:
+            raise ValueError("PADDLE_OCR_MODE must be 'mock' or 'live'.")
+
+        device = values.get("PADDLE_OCR_DEVICE", "cpu").strip().lower()
+        if not re.fullmatch(r"(cpu|gpu:\d+)", device):
+            raise ValueError("PADDLE_OCR_DEVICE must be 'cpu' or 'gpu:<index>'.")
+
+        return cls(mode=mode, device=device)
 
 
 @dataclass(frozen=True)

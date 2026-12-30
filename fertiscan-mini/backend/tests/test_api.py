@@ -10,7 +10,8 @@ from app.services.minicpm_response import (
     map_minicpm_page_response,
 )
 from app.services.minicpm_sdk import MiniCpmSdkUnavailableError
-from app.settings import MiniCpmSettings
+from app.services.paddleocr import PaddleOcrUnavailableError
+from app.settings import MiniCpmSettings, PaddleOcrSettings
 
 JPEG_HEADER = b"\xff\xd8\xff"
 
@@ -48,7 +49,7 @@ async def test_engines_are_mocked_by_default() -> None:
     payload = response.json()
     assert [engine["id"] for engine in payload["engines"]] == [
         "minicpm",
-        "doctr",
+        "paddleocr",
     ]
     assert all(engine["mode"] == "mock" for engine in payload["engines"])
 
@@ -59,6 +60,7 @@ async def test_engines_report_live_mode_when_configured(monkeypatch, tmp_path) -
     monkeypatch.setenv("MINICPM_OCR_MODE", "live")
     monkeypatch.setenv("MINICPM_OCR_SERVER_URL", "http://ocr.internal:18499")
     monkeypatch.setenv("MINICPM_OCR_LAYOUT_MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr("app.routes.minicpm_unavailable_reason", lambda settings: None)
 
     response = await send_request("GET", "/engines")
 
@@ -67,6 +69,54 @@ async def test_engines_report_live_mode_when_configured(monkeypatch, tmp_path) -
     assert engines[0]["id"] == "minicpm"
     assert engines[0]["mode"] == "live"
     assert engines[1]["mode"] == "mock"
+
+
+@pytest.mark.anyio
+async def test_engines_report_mock_with_error_when_vllm_is_unavailable(
+    monkeypatch,
+) -> None:
+    """Show MiniCPM as mock and explain when the configured server is offline."""
+    monkeypatch.setenv("MINICPM_OCR_MODE", "live")
+    monkeypatch.setenv("MINICPM_OCR_SERVER_URL", "http://ocr.internal:18499")
+    monkeypatch.setenv("MINICPM_OCR_LAYOUT_MODEL_DIR", "/models/layout")
+    monkeypatch.setattr(
+        "app.routes.minicpm_unavailable_reason",
+        lambda settings: (
+            "MiniCPM vLLM is not reachable; mock results are shown instead."
+        ),
+    )
+
+    response = await send_request("GET", "/engines")
+
+    assert response.status_code == 200
+    minicpm = response.json()["engines"][0]
+    assert minicpm["mode"] == "mock"
+    assert "vLLM is not reachable" in minicpm["error_message"]
+
+
+@pytest.mark.anyio
+async def test_engines_report_live_paddleocr_when_configured(monkeypatch) -> None:
+    """Verify PaddleOCR is listed as live when live mode is enabled."""
+    monkeypatch.setenv("PADDLE_OCR_MODE", "live")
+    monkeypatch.setenv("PADDLE_OCR_DEVICE", "gpu:0")
+
+    response = await send_request("GET", "/engines")
+
+    assert response.status_code == 200
+    engines = response.json()["engines"]
+    assert engines[1]["id"] == "paddleocr"
+    assert engines[1]["mode"] == "live"
+
+
+@pytest.mark.anyio
+async def test_engines_report_invalid_paddleocr_configuration(monkeypatch) -> None:
+    """Verify invalid PaddleOCR settings are exposed as a service error."""
+    monkeypatch.setenv("PADDLE_OCR_DEVICE", "cuda:0")
+
+    response = await send_request("GET", "/engines")
+
+    assert response.status_code == 503
+    assert "PADDLE_OCR_DEVICE" in response.json()["detail"]
 
 
 @pytest.mark.anyio
@@ -99,8 +149,10 @@ async def test_ocr_returns_mock_text_and_boxes() -> None:
 
 
 @pytest.mark.anyio
-async def test_live_ocr_requires_server_and_layout_configuration(monkeypatch) -> None:
-    """Verify live OCR rejects requests without server and layout settings."""
+async def test_live_ocr_falls_back_to_mock_without_server_configuration(
+    monkeypatch,
+) -> None:
+    """Return visible mock data and an explanation when live settings are absent."""
     monkeypatch.setenv("MINICPM_OCR_MODE", "live")
     monkeypatch.delenv("MINICPM_OCR_SERVER_URL", raising=False)
     monkeypatch.delenv("MINICPM_OCR_LAYOUT_MODEL_DIR", raising=False)
@@ -112,13 +164,18 @@ async def test_live_ocr_requires_server_and_layout_configuration(monkeypatch) ->
         files={"image": ("label.jpg", JPEG_HEADER + b"fixture", "image/jpeg")},
     )
 
-    assert response.status_code == 503
-    assert "MINICPM_OCR_SERVER_URL" in response.json()["detail"]
+    assert response.status_code == 200
+    assert response.json()["mode"] == "mock"
+    assert response.json()["text"].startswith("FERTILIZER")
+    assert "MINICPM_OCR_SERVER_URL" in response.json()["warning"]
 
 
 @pytest.mark.anyio
-async def test_live_ocr_reports_missing_sdk_support(monkeypatch, tmp_path) -> None:
-    """Verify SDK unavailability is returned as a service-unavailable error."""
+async def test_live_ocr_falls_back_when_sdk_is_unavailable(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Show mock OCR and the SDK failure message instead of an empty result."""
     monkeypatch.setenv("MINICPM_OCR_MODE", "live")
     monkeypatch.setenv("MINICPM_OCR_SERVER_URL", "http://ocr.internal:18499")
     monkeypatch.setenv("MINICPM_OCR_LAYOUT_MODEL_DIR", str(tmp_path))
@@ -139,8 +196,9 @@ async def test_live_ocr_reports_missing_sdk_support(monkeypatch, tmp_path) -> No
         files={"image": ("label.jpg", JPEG_HEADER + b"fixture", "image/jpeg")},
     )
 
-    assert response.status_code == 503
-    assert response.json()["detail"] == "MiniCPM OCR SDK is unavailable."
+    assert response.status_code == 200
+    assert response.json()["mode"] == "mock"
+    assert response.json()["warning"] == "MiniCPM OCR SDK is unavailable."
 
 
 @pytest.mark.anyio
@@ -202,12 +260,12 @@ async def test_ocr_accepts_supported_image_formats(
     response = await send_request(
         "POST",
         "/ocr",
-        data={"engine": "doctr"},
+        data={"engine": "paddleocr"},
         files={"image": (filename, content, content_type)},
     )
 
     assert response.status_code == 200
-    assert response.json()["engine"] == "doctr"
+    assert response.json()["engine"] == "paddleocr"
 
 
 @pytest.mark.anyio
@@ -216,7 +274,7 @@ async def test_ocr_rejects_empty_image() -> None:
     response = await send_request(
         "POST",
         "/ocr",
-        data={"engine": "doctr"},
+        data={"engine": "paddleocr"},
         files={"image": ("empty.jpg", b"", "image/jpeg")},
     )
 
@@ -242,7 +300,7 @@ async def test_ocr_rejects_unsupported_or_mismatched_image_types(
     response = await send_request(
         "POST",
         "/ocr",
-        data={"engine": "doctr"},
+        data={"engine": "paddleocr"},
         files={"image": (filename, content, content_type)},
     )
 
@@ -256,7 +314,7 @@ async def test_ocr_accepts_an_image_at_the_size_limit() -> None:
     response = await send_request(
         "POST",
         "/ocr",
-        data={"engine": "doctr"},
+        data={"engine": "paddleocr"},
         files={"image": ("label.jpg", content, "image/jpeg")},
     )
 
@@ -264,20 +322,77 @@ async def test_ocr_accepts_an_image_at_the_size_limit() -> None:
 
 
 @pytest.mark.anyio
-async def test_doctr_mock_is_independent_of_invalid_minicpm_configuration(
+async def test_paddleocr_mock_is_independent_of_other_engine_configuration(
     monkeypatch,
 ) -> None:
-    """Verify docTR mock requests do not require MiniCPM configuration."""
+    """Verify PaddleOCR mock requests do not require MiniCPM configuration."""
     monkeypatch.setenv("MINICPM_OCR_MODE", "invalid")
+    monkeypatch.setenv("PADDLE_OCR_MODE", "mock")
     response = await send_request(
         "POST",
         "/ocr",
-        data={"engine": "doctr"},
+        data={"engine": "paddleocr"},
         files={"image": ("label.jpg", JPEG_HEADER + b"fixture", "image/jpeg")},
     )
 
     assert response.status_code == 200
-    assert response.json()["engine"] == "doctr"
+    assert response.json()["engine"] == "paddleocr"
+
+
+@pytest.mark.anyio
+async def test_live_paddleocr_calls_runner(monkeypatch) -> None:
+    """Verify live PaddleOCR requests use the configured local runner."""
+    monkeypatch.setenv("PADDLE_OCR_MODE", "live")
+    monkeypatch.setenv("PADDLE_OCR_DEVICE", "gpu:0")
+    runner_calls: list[tuple[bytes, str, str]] = []
+
+    def fake_run(
+        content: bytes,
+        content_type: str,
+        settings: PaddleOcrSettings,
+    ) -> OcrResponse:
+        runner_calls.append((content, content_type, settings.device))
+        return OcrResponse(
+            engine=EngineId.PADDLEOCR,
+            text="PaddleOCR text",
+            processing_time_ms=12,
+        )
+
+    monkeypatch.setattr("app.routes.run_paddle_ocr", fake_run)
+    response = await send_request(
+        "POST",
+        "/ocr",
+        data={"engine": "paddleocr"},
+        files={"image": ("label.jpg", JPEG_HEADER + b"fixture", "image/jpeg")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "PaddleOCR text"
+    assert runner_calls == [(JPEG_HEADER + b"fixture", "image/jpeg", "gpu:0")]
+
+
+@pytest.mark.anyio
+async def test_live_paddleocr_reports_missing_dependency(monkeypatch) -> None:
+    """Verify missing PaddleOCR dependencies are reported as unavailable."""
+    monkeypatch.setenv("PADDLE_OCR_MODE", "live")
+
+    def unavailable(
+        content: bytes,
+        content_type: str,
+        settings: PaddleOcrSettings,
+    ) -> OcrResponse:
+        raise PaddleOcrUnavailableError("PaddleOCR is unavailable.")
+
+    monkeypatch.setattr("app.routes.run_paddle_ocr", unavailable)
+    response = await send_request(
+        "POST",
+        "/ocr",
+        data={"engine": "paddleocr"},
+        files={"image": ("label.jpg", JPEG_HEADER + b"fixture", "image/jpeg")},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "PaddleOCR is unavailable."
 
 
 @pytest.mark.anyio
@@ -346,7 +461,7 @@ async def test_ocr_rejects_mismatched_image_content() -> None:
     response = await send_request(
         "POST",
         "/ocr",
-        data={"engine": "doctr"},
+        data={"engine": "paddleocr"},
         files={"image": ("label.png", b"not a PNG", "image/png")},
     )
 
@@ -373,7 +488,7 @@ async def test_ocr_rejects_oversized_images() -> None:
     response = await send_request(
         "POST",
         "/ocr",
-        data={"engine": "doctr"},
+        data={"engine": "paddleocr"},
         files={"image": ("label.jpg", content, "image/jpeg")},
     )
 

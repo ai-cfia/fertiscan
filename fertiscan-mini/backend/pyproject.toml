@@ -18,6 +18,12 @@ minicpm = [
     "pypdfium2>=4",
     "shapely>=2.0",
 ]
+paddleocr = [
+    "paddleocr==3.8.0",
+    "paddlepaddle==3.3.0",
+    "paddlex>=3.8.0",
+    "pillow>=10",
+]
 
 [dependency-groups]
 dev = [

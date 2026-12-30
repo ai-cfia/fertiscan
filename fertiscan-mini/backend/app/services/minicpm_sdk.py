@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from time import perf_counter
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from app.schemas import OcrResponse
 from app.services.minicpm_response import (
@@ -18,9 +20,15 @@ from app.services.minicpm_response import (
 from app.settings import MiniCpmSettings
 
 _LAYOUT_MODEL_FILES = ("inference.pdiparams", "inference.json", "inference.yml")
+_SERVER_CHECK_TIMEOUT_SECONDS = 2
+_SDK_READY_TIMEOUT_SECONDS = 5
 
 
 class MiniCpmSdkUnavailableError(RuntimeError):
+    pass
+
+
+class MiniCpmServerUnavailableError(RuntimeError):
     pass
 
 
@@ -66,24 +74,74 @@ def _layout_model_is_ready(directory: Path) -> bool:
     )
 
 
+def minicpm_unavailable_reason(settings: MiniCpmSettings) -> str | None:
+    """Report why configured live MiniCPM OCR cannot currently run."""
+    if settings.mode != "live":
+        return None
+    if not settings.server_url:
+        return (
+            "MiniCPM vLLM is not configured. Start the vLLM server and set "
+            "MINICPM_OCR_SERVER_URL; mock results are shown instead."
+        )
+    if not settings.layout_model_dir:
+        return (
+            "The MiniCPM layout model is not configured; mock results are "
+            "shown instead."
+        )
+
+    layout_model_dir = Path(settings.layout_model_dir)
+    if not layout_model_dir.is_dir() or not _layout_model_is_ready(layout_model_dir):
+        return (
+            "The MiniCPM layout model is missing or incomplete; mock results "
+            "are shown instead."
+        )
+
+    headers = {}
+    if settings.api_key:
+        headers["Authorization"] = f"Bearer {settings.api_key}"
+    request = Request(
+        f"{settings.server_url.rstrip('/')}/v1/models",
+        headers=headers,
+    )
+    try:
+        with urlopen(request, timeout=_SERVER_CHECK_TIMEOUT_SECONDS) as response:
+            model_list = json.loads(response.read().decode("utf-8"))
+    except HTTPError as error:
+        return (
+            f"MiniCPM vLLM readiness check failed with HTTP {error.code}; "
+            "mock results are shown instead."
+        )
+    except (URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return (
+            "MiniCPM vLLM is not reachable. Start the vLLM server to use live "
+            "OCR; mock results are shown instead."
+        )
+
+    models = model_list.get("data") if isinstance(model_list, dict) else None
+    model_names = {
+        item.get("id")
+        for item in models
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    } if isinstance(models, list) else set()
+    if settings.model_name not in model_names:
+        return (
+            f"MiniCPM vLLM is reachable, but model '{settings.model_name}' is "
+            "not served; mock results are shown instead."
+        )
+    return None
+
+
 def run_minicpm_ocr(
     image_content: bytes,
     content_type: str,
     settings: MiniCpmSettings,
 ) -> OcrResponse:
     """Run SDK layout and recognition for one image, then map its page result."""
-    if settings.mode != "live" or not settings.is_configured:
-        raise MiniCpmSdkUnavailableError(
-            "Live MiniCPM OCR requires live mode, a server URL, and a layout "
-            "model directory."
-        )
+    unavailable_reason = minicpm_unavailable_reason(settings)
+    if unavailable_reason is not None:
+        raise MiniCpmServerUnavailableError(unavailable_reason)
 
     layout_model_dir = Path(settings.layout_model_dir or "")
-    if not layout_model_dir.is_dir() or not _layout_model_is_ready(layout_model_dir):
-        raise MiniCpmSdkUnavailableError(
-            "The configured PP-DocLayoutV4 directory is missing or incomplete. "
-            "Prepare the model files locally before enabling live OCR."
-        )
 
     suffix = mimetypes.guess_extension(content_type)
     if suffix not in {".jpg", ".jpeg", ".png", ".webp"}:
@@ -106,7 +164,12 @@ def run_minicpm_ocr(
                     "model_name": settings.model_name,
                     "api_key": settings.api_key or "",
                     "request_timeout_sec": settings.request_timeout_seconds,
-                    "request_ready_timeout_sec": settings.request_timeout_seconds,
+                    "request_ready_timeout_sec": min(
+                        settings.request_timeout_seconds,
+                        _SDK_READY_TIMEOUT_SECONDS,
+                    ),
+                    "startup_timeout_sec": _SDK_READY_TIMEOUT_SECONDS,
+                    "request_retry_interval_sec": 1,
                 },
                 "layout": {
                     "model_dir": str(layout_model_dir),

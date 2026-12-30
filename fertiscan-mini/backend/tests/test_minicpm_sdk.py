@@ -1,13 +1,17 @@
 import json
 from collections.abc import Mapping
+from io import BytesIO
 from pathlib import Path
+from urllib.error import URLError
 
 import pytest
 
 from app.services.minicpm_response import MiniCpmOcrResponseError
 from app.services.minicpm_sdk import (
     MiniCpmSdkUnavailableError,
+    MiniCpmServerUnavailableError,
     _load_sdk,
+    minicpm_unavailable_reason,
     run_minicpm_ocr,
 )
 from app.settings import MiniCpmSettings
@@ -93,6 +97,49 @@ def prepare_layout_model(directory: Path) -> None:
         (directory / filename).write_text("fixture", encoding="utf-8")
 
 
+def allow_vllm(monkeypatch) -> None:
+    """Simulate a ready vLLM models endpoint for SDK-runner tests."""
+    monkeypatch.setattr(
+        "app.services.minicpm_sdk.urlopen",
+        lambda request, timeout: BytesIO(
+            json.dumps({"data": [{"id": "minicpm-ocr"}]}).encode()
+        ),
+    )
+
+
+def test_vllm_availability_reports_connection_failure(monkeypatch, tmp_path) -> None:
+    """Detect a stopped vLLM endpoint without waiting for the SDK timeout."""
+    layout_model_dir = tmp_path / "layout-model"
+    prepare_layout_model(layout_model_dir)
+
+    def unavailable(request, timeout):
+        raise URLError("connection refused")
+
+    monkeypatch.setattr("app.services.minicpm_sdk.urlopen", unavailable)
+    reason = minicpm_unavailable_reason(make_settings(layout_model_dir))
+
+    assert reason is not None
+    assert "vLLM is not reachable" in reason
+    assert "mock results are shown instead" in reason
+
+
+def test_vllm_availability_checks_configured_model(monkeypatch, tmp_path) -> None:
+    """Do not report live mode when vLLM serves a different model name."""
+    layout_model_dir = tmp_path / "layout-model"
+    prepare_layout_model(layout_model_dir)
+    monkeypatch.setattr(
+        "app.services.minicpm_sdk.urlopen",
+        lambda request, timeout: BytesIO(
+            json.dumps({"data": [{"id": "different-model"}]}).encode()
+        ),
+    )
+
+    reason = minicpm_unavailable_reason(make_settings(layout_model_dir))
+
+    assert reason is not None
+    assert "model 'minicpm-ocr' is not served" in reason
+
+
 def test_runner_configures_sdk_maps_response_and_cleans_temp_files(
     monkeypatch,
     tmp_path,
@@ -100,6 +147,7 @@ def test_runner_configures_sdk_maps_response_and_cleans_temp_files(
     """Verify SDK configuration, result mapping, and temporary-file cleanup."""
     layout_model_dir = tmp_path / "layout-model"
     prepare_layout_model(layout_model_dir)
+    allow_vllm(monkeypatch)
     fake_sdk = FakeSdk()
     monkeypatch.setattr("app.services.minicpm_sdk._load_sdk", lambda: fake_sdk)
 
@@ -119,6 +167,8 @@ def test_runner_configures_sdk_maps_response_and_cleans_temp_files(
     assert engine["model_name"] == "minicpm-ocr"
     assert engine["api_key"] == "test-key"
     assert engine["request_timeout_sec"] == 42
+    assert engine["request_ready_timeout_sec"] == 5
+    assert engine["startup_timeout_sec"] == 5
     assert layout["model_dir"] == str(layout_model_dir)
     assert upright["enabled"] is False
     assert result.engine == "minicpm"
@@ -133,7 +183,7 @@ def test_runner_requires_complete_layout_model_directory(tmp_path) -> None:
     """Verify the runner refuses missing layout-model files."""
     settings = make_settings(tmp_path / "missing-layout-model")
 
-    with pytest.raises(MiniCpmSdkUnavailableError, match="missing or incomplete"):
+    with pytest.raises(MiniCpmServerUnavailableError, match="missing or incomplete"):
         run_minicpm_ocr(b"\xff\xd8\xfffixture", "image/jpeg", settings)
 
 
@@ -179,6 +229,7 @@ def test_runner_cleans_temporary_files_when_sdk_fails(monkeypatch, tmp_path) -> 
     """Verify temporary upload files are removed even if inference raises."""
     layout_model_dir = tmp_path / "layout-model"
     prepare_layout_model(layout_model_dir)
+    allow_vllm(monkeypatch)
     fake_sdk = FakeSdk()
 
     def fail_during_run(config: object) -> object:
@@ -205,6 +256,7 @@ def test_runner_rejects_multiple_page_responses(monkeypatch, tmp_path) -> None:
     """Verify the runner requires exactly one page for a single image upload."""
     layout_model_dir = tmp_path / "layout-model"
     prepare_layout_model(layout_model_dir)
+    allow_vllm(monkeypatch)
     fake_sdk = FakeSdk()
 
     def write_multiple_pages(config: object) -> object:

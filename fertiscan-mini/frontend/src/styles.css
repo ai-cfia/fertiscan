@@ -487,6 +487,43 @@ h1 {
   min-width: 0;
 }
 
+.regulatory-content {
+  margin-bottom: 24px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.regulatory-content > .muted {
+  margin-bottom: 14px;
+}
+
+.regulatory-content-groups {
+  display: grid;
+  gap: 12px;
+}
+
+.regulatory-content-groups h3 {
+  margin-bottom: 5px;
+  color: var(--green-dark);
+  font-size: 12px;
+}
+
+.regulatory-content-groups ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.regulatory-content-groups .muted {
+  margin: 0;
+  font-size: 11px;
+}
+
 .engine-badge {
   padding: 5px 8px;
   border-radius: 999px;

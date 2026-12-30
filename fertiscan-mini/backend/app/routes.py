@@ -14,10 +14,13 @@ from app.schemas import (
 from app.services.minicpm_response import MiniCpmOcrResponseError
 from app.services.minicpm_sdk import (
     MiniCpmSdkUnavailableError,
+    MiniCpmServerUnavailableError,
+    minicpm_unavailable_reason,
     run_minicpm_ocr,
 )
 from app.services.mock_ocr import run_mock_ocr
-from app.settings import MiniCpmSettings
+from app.services.paddleocr import PaddleOcrUnavailableError, run_paddle_ocr
+from app.settings import MiniCpmSettings, PaddleOcrSettings
 
 router = APIRouter()
 
@@ -42,6 +45,17 @@ def _minicpm_settings() -> MiniCpmSettings:
         ) from error
 
 
+def _paddleocr_settings() -> PaddleOcrSettings:
+    """Load PaddleOCR settings and expose invalid configuration as HTTP 503."""
+    try:
+        return PaddleOcrSettings.from_environment()
+    except ValueError as error:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Invalid PaddleOCR configuration: {error}",
+        ) from error
+
+
 @router.get("/health", response_model=HealthResponse, tags=["health"])
 def health() -> HealthResponse:
     """Report that the API process is responsive."""
@@ -52,17 +66,25 @@ def health() -> HealthResponse:
 def engines() -> EnginesResponse:
     """List supported OCR engines and their current modes."""
     minicpm_settings = _minicpm_settings()
+    paddleocr_settings = _paddleocr_settings()
+    minicpm_error = minicpm_unavailable_reason(minicpm_settings)
     return EnginesResponse(
         engines=[
             EngineInfo(
                 id=EngineId.MINICPM,
                 name="MiniCPM-OCR",
-                mode=minicpm_settings.mode,
+                mode=(
+                    "mock"
+                    if minicpm_error is not None
+                    else minicpm_settings.mode
+                ),
                 supports_bounding_boxes=True,
+                error_message=minicpm_error,
             ),
             EngineInfo(
-                id=EngineId.DOCTR,
-                name="docTR",
+                id=EngineId.PADDLEOCR,
+                name="PaddleOCR",
+                mode=paddleocr_settings.mode,
                 supports_bounding_boxes=True,
             ),
         ]
@@ -101,16 +123,11 @@ async def ocr(
         else:
             minicpm_settings = None
 
+        paddleocr_settings = (
+            _paddleocr_settings() if engine is EngineId.PADDLEOCR else None
+        )
+
         if minicpm_settings is not None and minicpm_settings.mode == "live":
-            if not minicpm_settings.is_configured:
-                raise HTTPException(
-                    status_code=503,
-                    detail=(
-                        "Live MiniCPM OCR requires "
-                        "MINICPM_OCR_SERVER_URL and "
-                        "MINICPM_OCR_LAYOUT_MODEL_DIR."
-                    ),
-                )
             try:
                 return await run_in_threadpool(
                     run_minicpm_ocr,
@@ -118,9 +135,28 @@ async def ocr(
                     image.content_type,
                     minicpm_settings,
                 )
+            except MiniCpmServerUnavailableError as error:
+                return run_mock_ocr(engine).model_copy(
+                    update={"warning": str(error), "mode": "mock"}
+                )
             except MiniCpmSdkUnavailableError as error:
-                raise HTTPException(status_code=503, detail=str(error)) from error
+                return run_mock_ocr(engine).model_copy(
+                    update={"warning": str(error), "mode": "mock"}
+                )
             except (MiniCpmOcrResponseError, ValidationError) as error:
+                raise HTTPException(status_code=502, detail=str(error)) from error
+
+        if paddleocr_settings is not None and paddleocr_settings.mode == "live":
+            try:
+                return await run_in_threadpool(
+                    run_paddle_ocr,
+                    content,
+                    image.content_type,
+                    paddleocr_settings,
+                )
+            except PaddleOcrUnavailableError as error:
+                raise HTTPException(status_code=503, detail=str(error)) from error
+            except (ValidationError, ValueError) as error:
                 raise HTTPException(status_code=502, detail=str(error)) from error
 
         return run_mock_ocr(engine)

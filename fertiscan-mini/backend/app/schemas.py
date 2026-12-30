@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 
 class EngineId(StrEnum):
     MINICPM = "minicpm"
-    DOCTR = "doctr"
+    PADDLEOCR = "paddleocr"
 
 
 class HealthResponse(BaseModel):
@@ -21,6 +21,7 @@ class EngineInfo(BaseModel):
     name: str
     mode: Literal["mock", "live"] = "mock"
     supports_bounding_boxes: bool
+    error_message: str | None = None
 
 
 class EnginesResponse(BaseModel):
@@ -47,6 +48,8 @@ class OcrBox(BaseModel):
 class OcrResponse(BaseModel):
     engine: EngineId
     text: str
+    mode: Literal["mock", "live"] = "live"
     boxes: list[OcrBox] | None = None
     processing_time_ms: int = Field(ge=0)
     raw_sdk_response: dict[str, object] | None = None
+    warning: str | None = None

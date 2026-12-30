@@ -3,14 +3,27 @@
 import { useEffect, useRef, useState } from "react"
 
 type Language = "en" | "fr"
-type Engine = "minicpm" | "doctr"
+type Engine = "minicpm" | "paddleocr"
 type OutputView = "plain" | "json"
+type RegulatoryContentGroupId =
+  | "identity"
+  | "analysis"
+  | "quantity"
+  | "directions"
+  | "other"
+
+type RegulatoryContentGroup = {
+  id: RegulatoryContentGroupId
+  title: string
+  lines: string[]
+}
 
 type EngineInfo = {
   id: Engine
   name: string
   mode: "mock" | "live"
   supports_bounding_boxes: boolean
+  error_message?: string | null
 }
 
 type TextBox = {
@@ -34,9 +47,11 @@ type OcrResult = {
 type OcrApiResponse = {
   engine: Engine
   text: string
+  mode?: "mock" | "live"
   boxes?: TextBox[] | null
   processing_time_ms: number
   raw_sdk_response?: Record<string, unknown> | null
+  warning?: string | null
 }
 
 /** Narrow unknown JSON values to plain records before reading their fields. */
@@ -46,7 +61,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Check whether a value is one of the frontend's supported engine IDs. */
 function isEngine(value: unknown): value is Engine {
-  return value === "minicpm" || value === "doctr"
+  return value === "minicpm" || value === "paddleocr"
 }
 
 /** Validate one OCR engine entry returned by the backend. */
@@ -56,7 +71,10 @@ function isEngineInfo(value: unknown): value is EngineInfo {
     isEngine(value.id) &&
     typeof value.name === "string" &&
     (value.mode === "mock" || value.mode === "live") &&
-    typeof value.supports_bounding_boxes === "boolean"
+    typeof value.supports_bounding_boxes === "boolean" &&
+    (value.error_message === undefined ||
+      value.error_message === null ||
+      typeof value.error_message === "string")
   )
 }
 
@@ -97,9 +115,15 @@ function isOcrApiResponse(value: unknown): value is OcrApiResponse {
       value.boxes === null ||
       (Array.isArray(value.boxes) && value.boxes.every(isTextBox))) &&
     typeof value.processing_time_ms === "number" &&
+    (value.mode === undefined ||
+      value.mode === "mock" ||
+      value.mode === "live") &&
     (value.raw_sdk_response === undefined ||
       value.raw_sdk_response === null ||
-      isRecord(value.raw_sdk_response))
+      isRecord(value.raw_sdk_response)) &&
+    (value.warning === undefined ||
+      value.warning === null ||
+      typeof value.warning === "string")
   )
 }
 
@@ -155,6 +179,45 @@ function toPlainText(markup: string): string {
     .trim()
 }
 
+/** Group recognized lines by topic without interpreting regulatory compliance. */
+function groupRegulatoryContent(
+  text: string,
+  labels: Record<RegulatoryContentGroupId, string>,
+): RegulatoryContentGroup[] {
+  const groups: RegulatoryContentGroup[] = [
+    { id: "identity", title: labels.identity, lines: [] },
+    { id: "analysis", title: labels.analysis, lines: [] },
+    { id: "quantity", title: labels.quantity, lines: [] },
+    { id: "directions", title: labels.directions, lines: [] },
+    { id: "other", title: labels.other, lines: [] },
+  ]
+  const patterns: Record<RegulatoryContentGroupId, RegExp> = {
+    identity:
+      /\b(product name|brand|manufacturer|manufactured by|registrant|registration|registered|lot|batch|grade|imported by|imported for|nom du produit|marque|fabricant|num[eé]ro d['’ ]enregistrement|num[eé]ro de lot|import[eé] par|import[eé] pour)\b|\b\d{1,3}-\d{1,3}-\d{1,3}\b/i,
+    analysis:
+      /\b(guaranteed analysis|analysis|analyse garantie|analyse|nutrient|nitrogen|phosph(?:ate|orus|oric)|potash|potassium|calcium|magnesium|sulph?ur|boron|chlorine|copper|iron|manganese|molybdenum|zinc|microorganism|microbe|viable cells|cfu|organic matter|moisture|neutralizing value|élément nutritif|azote|phosphate|potasse|calcium|magnésium|soufre|bore|chlore|cuivre|fer|manganèse|zinc|matière organique|humidité)\b/i,
+    quantity:
+      /\b(net weight|weight|volume|net contents|mass|poids|contenance|kg|mg|ml|g|lit(?:re|er)s?|oz|lbs?)\b/i,
+    directions:
+      /\b(directions? for use|apply|application|caution|warning|precaution|keep out of reach|avoid contact|hazard|mode d['’ ]emploi|appliquer|mise en garde|attention|précaution|avertissement)\b/i,
+    other:
+      /\b(expir(?:y|ation)|best before|exempt|mixture|ingredient|component|origin|country of origin|place of manufacture|date limite|expiration|exempté|mélange|ingrédient|origine|lieu de fabrication)\b/i,
+  }
+
+  for (const line of toPlainText(text).split("\n")) {
+    const cleanedLine = line.trim().replace(/^[|•*-]\s*/, "").trim()
+    if (!cleanedLine) continue
+
+    const group =
+      groups.find(
+        ({ id }) => id !== "other" && patterns[id].test(cleanedLine),
+      ) ?? groups.find(({ id }) => id === "other")
+    group?.lines.push(cleanedLine)
+  }
+
+  return groups
+}
+
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
 const ACCEPTED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"]
 
@@ -178,8 +241,16 @@ const copy = {
     running: "Reading image…",
     mockNotice:
       "Demo mode: the backend returns sample results, not live OCR.",
-    liveNotice:
-      "Live MiniCPM OCR: the image is sent to the configured OCR service.",
+    liveNotice: "Live OCR: the selected engine processes the uploaded image.",
+    regulatoryContentTitle: "Regulation-related label content",
+    regulatoryContentNote:
+      "Recognized text grouped by topic for convenience; this is not a compliance assessment.",
+    contentIdentity: "Product identity and registration",
+    contentAnalysis: "Guaranteed analysis and nutrients",
+    contentQuantity: "Quantity and lot details",
+    contentDirections: "Directions and precautions",
+    contentOther: "Other recognized label content",
+    noGroupedContent: "No text recognized in this group.",
     resultTitle: "Recognized text",
     plainText: "Plain text",
     sdkJson: "SDK JSON",
@@ -225,8 +296,16 @@ const copy = {
     running: "Lecture de l’image…",
     mockNotice:
       "Mode démo : le serveur retourne des exemples, pas des résultats OCR réels.",
-    liveNotice:
-      "OCR MiniCPM réel : l’image est envoyée au service OCR configuré.",
+    liveNotice: "OCR réel : le moteur sélectionné traite l’image téléversée.",
+    regulatoryContentTitle: "Contenu de l’étiquette lié à la réglementation",
+    regulatoryContentNote:
+      "Le texte reconnu est regroupé par sujet pour faciliter la consultation; il ne s’agit pas d’une évaluation de conformité.",
+    contentIdentity: "Identité du produit et enregistrement",
+    contentAnalysis: "Analyse garantie et éléments nutritifs",
+    contentQuantity: "Quantité et renseignements sur le lot",
+    contentDirections: "Mode d’emploi et précautions",
+    contentOther: "Autre contenu reconnu de l’étiquette",
+    noGroupedContent: "Aucun texte reconnu dans ce groupe.",
     resultTitle: "Texte reconnu",
     plainText: "Texte brut",
     sdkJson: "JSON du SDK",
@@ -307,6 +386,10 @@ function App() {
         }
 
         setEngines(payload.engines)
+        setError(
+          payload.engines.find((availableEngine) => availableEngine.id === "minicpm")
+            ?.error_message ?? null,
+        )
         setEngine((currentEngine) =>
           payload.engines.some(
             (availableEngine) => availableEngine.id === currentEngine,
@@ -409,6 +492,17 @@ function App() {
         processingTimeMs: payload.processing_time_ms,
         rawSdkResponse: payload.raw_sdk_response ?? null,
       })
+      const responseMode = payload.mode
+      if (responseMode) {
+        setEngines((availableEngines) =>
+          availableEngines.map((availableEngine) =>
+            availableEngine.id === payload.engine
+              ? { ...availableEngine, mode: responseMode }
+              : availableEngine,
+          ),
+        )
+      }
+      setError(payload.warning ?? null)
     } catch (caughtError) {
       setError(
         caughtError instanceof TypeError
@@ -558,6 +652,7 @@ function App() {
                       disabled={isRunning}
                       onChange={() => {
                         setEngine(availableEngine.id)
+                        setError(availableEngine.error_message ?? null)
                         setResult(null)
                         setOutputView("plain")
                         setCopyStatus(null)
@@ -680,6 +775,41 @@ function App() {
           </section>
 
           <section className="text-result-section">
+            {result && (
+              <section
+                className="regulatory-content"
+                aria-labelledby="regulatory-content-title"
+              >
+                <div className="section-heading">
+                  <h2 id="regulatory-content-title">
+                    {t.regulatoryContentTitle}
+                  </h2>
+                </div>
+                <p className="muted">{t.regulatoryContentNote}</p>
+                <div className="regulatory-content-groups">
+                  {groupRegulatoryContent(result.text, {
+                    identity: t.contentIdentity,
+                    analysis: t.contentAnalysis,
+                    quantity: t.contentQuantity,
+                    directions: t.contentDirections,
+                    other: t.contentOther,
+                  }).map((group) => (
+                    <section key={group.id}>
+                      <h3>{group.title}</h3>
+                      {group.lines.length > 0 ? (
+                        <ul>
+                          {group.lines.map((line, index) => (
+                            <li key={`${group.id}-${index}`}>{line}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="muted">{t.noGroupedContent}</p>
+                      )}
+                    </section>
+                  ))}
+                </div>
+              </section>
+            )}
             <section className="recognized-result">
               <div className="section-heading">
                 <h2>{t.resultTitle}</h2>

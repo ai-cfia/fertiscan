@@ -12,7 +12,7 @@ MOCK_TEXT = {
         "Available Phosphate (P₂O₅): 5%\n"
         "Soluble Potash (K₂O): 5%"
     ),
-    EngineId.DOCTR: (
+    EngineId.PADDLEOCR: (
         "FERTILIZER / ENGRAIS\n"
         "GUARANTEED ANALYSIS / ANALYSE GARANTIE\n"
         "Total Nitrogen (N) / Azote total: 10%\n"
@@ -57,6 +57,7 @@ def run_mock_ocr(engine: EngineId) -> OcrResponse:
     return OcrResponse(
         engine=engine,
         text=MOCK_TEXT[engine],
+        mode="mock",
         boxes=MOCK_BOXES,
         processing_time_ms=684 if engine is EngineId.MINICPM else 512,
     )

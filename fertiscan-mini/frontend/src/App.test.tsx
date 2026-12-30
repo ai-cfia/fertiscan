@@ -14,8 +14,8 @@ const availableEngines = {
       supports_bounding_boxes: true,
     },
     {
-      id: "doctr",
-      name: "docTR",
+      id: "paddleocr",
+      name: "PaddleOCR",
       mode: "mock",
       supports_bounding_boxes: true,
     },
@@ -128,6 +128,90 @@ describe("FertiScan Mini frontend", () => {
     ).toBeNull()
   })
 
+  it("shows regulatory-related OCR lines above the unchanged recognized text", async () => {
+    const user = await renderApp()
+    await uploadImage(user)
+    fetchMock.mockResolvedValueOnce(
+      response({
+        ...ocrResult,
+        text: [
+          "GreenGrow 10-10-10",
+          "Guaranteed Analysis",
+          "Total Nitrogen (N): 10%",
+          "Net weight: 10 kg",
+          "Directions for use: Apply to soil.",
+          "Keep out of reach of children.",
+        ].join("\n"),
+      }),
+    )
+
+    await user.click(screen.getByRole("button", { name: "Run OCR" }))
+
+    const contentSection = await screen.findByRole("region", {
+      name: "Regulation-related label content",
+    })
+    expect(contentSection.textContent).toContain("GreenGrow 10-10-10")
+    expect(contentSection.textContent).toContain("Total Nitrogen (N): 10%")
+    expect(contentSection.textContent).toContain("Net weight: 10 kg")
+    expect(contentSection.textContent).toContain(
+      "Directions for use: Apply to soil.",
+    )
+    expect(contentSection.textContent).toContain(
+      "this is not a compliance assessment",
+    )
+    expect(
+      screen.getByRole("heading", { name: "Recognized text" }),
+    ).toBeTruthy()
+    expect(document.querySelector("pre")?.textContent).toContain(
+      "Keep out of reach of children.",
+    )
+  })
+
+  it("shows MiniCPM as mock and displays fallback output when vLLM is offline", async () => {
+    const offlineEngines = {
+      engines: [
+        {
+          ...availableEngines.engines[0],
+          mode: "mock",
+          error_message:
+            "MiniCPM vLLM is not reachable; mock results are shown instead.",
+        },
+        availableEngines.engines[1],
+      ],
+    }
+    fetchMock.mockResolvedValueOnce(response(offlineEngines))
+    const user = userEvent.setup({ applyAccept: false })
+    render(<App />)
+
+    expect(await screen.findByRole("radio", { name: /MiniCPM-OCR/ })).toBeTruthy()
+    expect(screen.getByRole("alert").textContent).toContain(
+      "vLLM is not reachable",
+    )
+    expect(
+      screen.getByRole("radio", { name: /MiniCPM-OCR/ }).parentElement
+        ?.textContent,
+    ).toContain("Mock")
+
+    await uploadImage(user)
+    fetchMock.mockResolvedValueOnce(
+      response({
+        ...ocrResult,
+        text: "FERTILIZER / ENGRAIS",
+        mode: "mock",
+        warning: "vLLM is offline; showing mock results.",
+      }),
+    )
+    await user.click(screen.getByRole("button", { name: "Run OCR" }))
+
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "vLLM is offline; showing mock results.",
+    )
+    expect(document.querySelector("pre")?.textContent).toBe(
+      "FERTILIZER / ENGRAIS",
+    )
+  })
+
   it("shows raw SDK JSON and copies the currently selected output", async () => {
     const user = await renderApp()
     await uploadImage(user)
@@ -151,12 +235,12 @@ describe("FertiScan Mini frontend", () => {
 
   it("submits the selected engine and disables SDK JSON when none is returned", async () => {
     const user = await renderApp()
-    await user.click(screen.getByRole("radio", { name: /docTR/ }))
+    await user.click(screen.getByRole("radio", { name: /PaddleOCR/ }))
     await uploadImage(user)
     fetchMock.mockResolvedValueOnce(
       response({
         ...ocrResult,
-        engine: "doctr",
+        engine: "paddleocr",
         boxes: null,
         raw_sdk_response: null,
       }),
@@ -165,7 +249,7 @@ describe("FertiScan Mini frontend", () => {
     await user.click(screen.getByRole("button", { name: "Run OCR" }))
 
     const request = fetchMock.mock.calls.find(([url]) => url === "/api/ocr")
-    expect((request?.[1]?.body as FormData).get("engine")).toBe("doctr")
+    expect((request?.[1]?.body as FormData).get("engine")).toBe("paddleocr")
     await waitFor(() => {
       expect(document.querySelector("pre")?.textContent).toBe(
         "Label\nNPK | 10-10-10",
