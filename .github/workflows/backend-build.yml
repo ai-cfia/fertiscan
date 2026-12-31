@@ -9,7 +9,7 @@ on:
 jobs:
   version-bump:
     name: Version Bump
-    uses: ai-cfia/github-workflows/.github/workflows/workflow-version-bump-python-mono.yml@f720ad1b945b40a26bd6256c397f79ebff82fdfc # main
+    uses: ai-cfia/github-workflows/.github/workflows/workflow-version-bump-python-mono.yml@81363169ff13a948d27982b668e15a5aa8693b32 # main
     secrets: inherit
     with:
       pyproject-path: "pyproject.toml"
